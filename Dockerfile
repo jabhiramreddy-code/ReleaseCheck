@@ -31,7 +31,10 @@ COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/web/package.json ./apps/web/
 COPY --from=builder /app/apps/web/dist ./apps/web/dist
 
-RUN npm ci --omit=dev --workspace=@releasecheck/shared --workspace=@releasecheck/api --ignore-scripts
+RUN npm ci --omit=dev --workspace=@releasecheck/shared --workspace=@releasecheck/api --ignore-scripts \
+  && chown -R node:node /app
+
+USER node
 
 EXPOSE 4000
 

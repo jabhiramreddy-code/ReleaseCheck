@@ -28,7 +28,7 @@ function makeRelease(overrides: Partial<ReleaseRecord> = {}): ReleaseRecord {
   return {
     id: overrides.id ?? 'rel-1',
     name: overrides.name ?? 'Version 1.0.1',
-    date: overrides.date ?? '2026-09-20',
+    date: overrides.date ?? '2026-09-20T14:30:00.000Z',
     status: overrides.status ?? computeReleaseStatusFromMask(mask),
     additionalInfo: overrides.additionalInfo ?? 'Initial notes',
     completedMask: mask,

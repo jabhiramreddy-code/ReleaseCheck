@@ -1,18 +1,19 @@
 import type { DatabaseAdapter } from './adapter.js';
 
 /**
- * v2.0 DB-Optimized Schema:
+ * v4.2 Schema:
+ * - Stores release_date as TIMESTAMPTZ (full mandatory datetime per assessment spec).
  * - Stores the 7 release step states as a compact 2-byte SMALLINT bitmask (0..127)
- *   instead of a variable-size JSONB array.
- * - Adds a CHECK constraint guaranteeing only valid step bits (0..6) are stored.
- * - Adds composite B-tree index on (release_date DESC, created_at DESC) for index-ordered reads.
- * - Includes an idempotent migration from legacy JSONB completed_steps -> SMALLINT bitmask.
+ *   with a CHECK constraint guaranteeing only valid step bits (0..6).
+ * - Composite B-tree index on (release_date DESC, created_at DESC) for index-ordered reads.
+ * - Idempotent startup migrations upgrade legacy JSONB completed_steps -> SMALLINT
+ *   and legacy DATE release_date -> TIMESTAMPTZ.
  */
 export const OPTIMIZED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS releases (
   id UUID PRIMARY KEY,
   name VARCHAR(160) NOT NULL,
-  release_date DATE NOT NULL,
+  release_date TIMESTAMPTZ NOT NULL,
   additional_info TEXT,
   completed_steps SMALLINT NOT NULL DEFAULT 0 CHECK (completed_steps >= 0 AND completed_steps <= 127),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -52,7 +53,28 @@ async function migrateLegacyJsonbColumn(db: DatabaseAdapter): Promise<void> {
   `);
 }
 
+async function migrateLegacyDateColumn(db: DatabaseAdapter): Promise<void> {
+  const check = await db.query<{ data_type: string }>(
+    `SELECT data_type
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'releases'
+       AND column_name = 'release_date'`
+  );
+
+  if (check.rows.length === 0 || check.rows[0].data_type !== 'date') {
+    return;
+  }
+
+  await db.exec(`
+    ALTER TABLE releases
+      ALTER COLUMN release_date TYPE TIMESTAMPTZ
+      USING (release_date::timestamp AT TIME ZONE 'UTC');
+  `);
+}
+
 export async function initializeSchema(db: DatabaseAdapter): Promise<void> {
   await db.exec(OPTIMIZED_SCHEMA_SQL);
   await migrateLegacyJsonbColumn(db);
+  await migrateLegacyDateColumn(db);
 }

@@ -7,6 +7,7 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import type { ReleaseRecord } from '@releasecheck/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { GraphQLError } from 'graphql';
 import mercurius from 'mercurius';
 import { SingleFlightLRUCache } from './cache/releaseCache.js';
 import type { AppConfig } from './config.js';
@@ -16,7 +17,7 @@ import { initializeSchema } from './db/schema.js';
 import { createResolvers } from './graphql/resolvers.js';
 import { typeDefs } from './graphql/schema.js';
 
-export const API_VERSION = 'v4.0-final';
+export const API_VERSION = 'v4.2-final';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_STATIC_DIR = path.resolve(__dirname, '../../web/dist');
@@ -36,7 +37,8 @@ export interface AppInstance {
  * - Mercurius GraphQL with JIT query compilation (jit: 1) & depth limit (5)
  * - Response compression (@fastify/compress: brotli / gzip / deflate)
  * - Bounded LRU + TTL cache with single-flight request coalescing
- * - Event-loop lag backpressure guard (503 + Retry-After on overload)
+ * - Zero-overhead event-loop lag guard (250ms sampled, synchronous onRequest check)
+ * - GraphQL internal error masking (exposes BAD_USER_INPUT / NOT_FOUND / SERVICE_UNAVAILABLE only)
  * - Static SPA serving via @fastify/static with index.html fallback (single-container deploys)
  * - /health, /ready (DB ping), and /metrics endpoints
  */
@@ -55,6 +57,11 @@ export async function createApp(
 
   const loopMonitor = monitorEventLoopDelay({ resolution: 20 });
   loopMonitor.enable();
+  let cachedMeanLagMs = 0;
+  const lagSampler = setInterval(() => {
+    cachedMeanLagMs = loopMonitor.mean / 1e6;
+  }, 250);
+  lagSampler.unref();
 
   const fastify = Fastify({
     logger: false,
@@ -73,14 +80,15 @@ export async function createApp(
     threshold: 1024,
   });
 
-  // Backpressure guard protects GraphQL under extreme saturation before OOM/timeouts pile up
+  // Zero-overhead synchronous backpressure check against 250ms-sampled event-loop lag
   if (config.eventLoopLagLimitMs > 0) {
-    fastify.addHook('onRequest', async (request, reply) => {
-      if (!request.url.startsWith('/graphql')) return;
-      const meanLagMs = loopMonitor.mean / 1e6;
-      if (meanLagMs > config.eventLoopLagLimitMs) {
+    fastify.addHook('onRequest', (request, reply, done) => {
+      if (
+        cachedMeanLagMs > config.eventLoopLagLimitMs &&
+        request.url.startsWith('/graphql')
+      ) {
         reply.header('Retry-After', '1');
-        return reply.code(503).send({
+        reply.code(503).send({
           errors: [
             {
               message: 'Server temporarily overloaded; please retry shortly.',
@@ -88,7 +96,9 @@ export async function createApp(
             },
           ],
         });
+        return;
       }
+      done();
     });
   }
 
@@ -99,6 +109,28 @@ export async function createApp(
     jit: 1,
     queryDepth: 5,
     graphiql: config.nodeEnv !== 'production',
+    errorFormatter(execution, ctx) {
+      const formatted = mercurius.defaultErrorFormatter(execution, ctx);
+      const errors = formatted.response.errors?.map((error) => {
+        const code = error.extensions?.code;
+        if (
+          !error.path ||
+          code === 'BAD_USER_INPUT' ||
+          code === 'NOT_FOUND' ||
+          code === 'SERVICE_UNAVAILABLE'
+        ) {
+          return error;
+        }
+        return new GraphQLError('Internal server error. Please try again.', {
+          path: error.path,
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      });
+      return {
+        statusCode: formatted.statusCode,
+        response: { ...formatted.response, errors },
+      };
+    },
   });
 
   fastify.get('/health', async () => ({
@@ -167,6 +199,7 @@ export async function createApp(
       return address;
     },
     async close() {
+      clearInterval(lagSampler);
       loopMonitor.disable();
       await fastify.close();
       if (!injectedDb) {

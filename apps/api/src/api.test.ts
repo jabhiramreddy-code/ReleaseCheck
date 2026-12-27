@@ -46,18 +46,24 @@ describe('ReleaseCheck API', () => {
     const instance = await setupApp();
 
     const createdRes = await gql<{
-      createRelease: { id: string; status: string; completedCount: number; completedMask: number };
+      createRelease: {
+        id: string;
+        date: string;
+        status: string;
+        completedCount: number;
+        completedMask: number;
+      };
     }>(
       instance,
       `mutation($input: CreateReleaseInput!) {
         createRelease(input: $input) {
-          id status completedCount completedMask
+          id date status completedCount completedMask
         }
       }`,
       {
         input: {
           name: 'Version 1.0.0',
-          date: '2026-12-27',
+          date: '2026-12-27T14:30:00.000Z',
           additionalInfo: 'Initial release notes',
         },
       }
@@ -65,6 +71,7 @@ describe('ReleaseCheck API', () => {
 
     expect(createdRes.errors).toBeUndefined();
     const id = createdRes.data!.createRelease.id;
+    expect(createdRes.data!.createRelease.date).toBe('2026-12-27T14:30:00.000Z');
     expect(createdRes.data!.createRelease.status).toBe('planned');
     expect(createdRes.data!.createRelease.completedMask).toBe(0);
 
@@ -199,7 +206,7 @@ describe('ReleaseCheck API', () => {
     expect(loadCalls).toBe(2);
   });
 
-  it('migrates legacy JSONB completed_steps column to SMALLINT bitmask idempotently', async () => {
+  it('migrates legacy JSONB completed_steps and DATE release_date idempotently', async () => {
     const db = new PgliteAdapter();
     try {
       await db.exec(`
@@ -217,12 +224,37 @@ describe('ReleaseCheck API', () => {
       `);
 
       await initializeSchema(db);
-      const res = await db.query<{ completed_steps: number }>(
-        `SELECT completed_steps FROM releases WHERE id = '11111111-1111-4111-8111-111111111111'`
+      const colTypes = await db.query<{ column_name: string; data_type: string }>(
+        `SELECT column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'releases'
+           AND column_name IN ('completed_steps', 'release_date')`
+      );
+      const typeMap = Object.fromEntries(colTypes.rows.map((r) => [r.column_name, r.data_type]));
+      expect(typeMap.completed_steps).toBe('smallint');
+      expect(typeMap.release_date).toBe('timestamp with time zone');
+
+      const res = await db.query<{ completed_steps: number; release_date: Date | string }>(
+        `SELECT completed_steps, release_date FROM releases WHERE id = '11111111-1111-4111-8111-111111111111'`
       );
       expect(Number(res.rows[0].completed_steps)).toBe(69);
+      expect(new Date(res.rows[0].release_date).toISOString()).toBe('2026-10-01T00:00:00.000Z');
     } finally {
       await db.close();
     }
+  });
+
+  it('masks unexpected internal GraphQL errors without leaking raw details', async () => {
+    const instance = await setupApp();
+    const res = await gql(
+      instance,
+      `mutation { deleteRelease(id: "not-a-valid-uuid") }`
+    );
+    expect(res.errors).toBeDefined();
+    expect(res.errors![0].message).toBe('Internal server error. Please try again.');
+    expect((res.errors![0] as { extensions?: { code?: string } }).extensions?.code).toBe(
+      'INTERNAL_SERVER_ERROR'
+    );
   });
 });

@@ -16,7 +16,7 @@ export interface ReleaseStepState {
 export interface ReleaseRecord {
   id: string;
   name: string;
-  date: string; // ISO YYYY-MM-DD
+  date: string; // ISO-8601 datetime (TIMESTAMPTZ, e.g. 2026-12-27T14:30:00.000Z)
   status: ReleaseStatus;
   additionalInfo: string | null;
   completedStepIds: number[];

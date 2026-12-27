@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   computeReleaseStatus,
+  fromDateTimeLocalValue,
+  toDateTimeLocalValue,
   TOTAL_STEPS,
   type CreateReleaseInput,
   type ReleaseRecord,
@@ -22,8 +24,8 @@ interface ReleaseEditorProps {
   onRequestDelete?: (release: ReleaseRecord) => void;
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+function nowDateTimeLocal(): string {
+  return toDateTimeLocalValue(new Date().toISOString());
 }
 
 export function ReleaseEditor({
@@ -37,14 +39,16 @@ export function ReleaseEditor({
   onRequestDelete,
 }: ReleaseEditorProps) {
   const [name, setName] = useState(release?.name ?? '');
-  const [date, setDate] = useState(release?.date ?? todayIso());
+  const [date, setDate] = useState(
+    release?.date ? toDateTimeLocalValue(release.date) : nowDateTimeLocal()
+  );
   const [additionalInfo, setAdditionalInfo] = useState(release?.additionalInfo ?? '');
   const [draftSteps, setDraftSteps] = useState<number[]>(release?.completedStepIds ?? []);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     setName(release?.name ?? '');
-    setDate(release?.date ?? todayIso());
+    setDate(release?.date ? toDateTimeLocalValue(release.date) : nowDateTimeLocal());
     setAdditionalInfo(release?.additionalInfo ?? '');
     setDraftSteps(release?.completedStepIds ?? []);
     setFormError(null);
@@ -75,7 +79,15 @@ export function ReleaseEditor({
       return;
     }
     if (!date) {
-      setFormError('Please select a release date.');
+      setFormError('Please select a release date and time.');
+      return;
+    }
+
+    let isoDateTime: string;
+    try {
+      isoDateTime = fromDateTimeLocalValue(date);
+    } catch {
+      setFormError('Please enter a valid release date and time.');
       return;
     }
 
@@ -83,7 +95,7 @@ export function ReleaseEditor({
     if (mode === 'create') {
       await onCreate({
         name: trimmedName,
-        date,
+        date: isoDateTime,
         additionalInfo: additionalInfo.trim() || null,
         completedStepIds: draftSteps,
       });
@@ -93,7 +105,7 @@ export function ReleaseEditor({
     if (release) {
       await onUpdate(release.id, {
         name: trimmedName,
-        date,
+        date: isoDateTime,
         additionalInfo: additionalInfo.trim() || null,
       });
     }
@@ -140,11 +152,11 @@ export function ReleaseEditor({
 
           <div className="field-group field-date">
             <label htmlFor="release-date" className="field-label">
-              Date
+              Date &amp; time
             </label>
             <input
               id="release-date"
-              type="date"
+              type="datetime-local"
               className="text-input"
               value={date}
               onChange={(event) => setDate(event.target.value)}

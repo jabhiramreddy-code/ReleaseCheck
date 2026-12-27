@@ -11,10 +11,10 @@
 
 ## Features
 
-- View all releases sorted by date (newest first) with auto-computed status badge (`Planned` / `Ongoing` / `Done` + `X/7` counter)
-- Create a new release with **name**, **date**, optional **additional remarks / tasks**, and optional initial checklist steps
+- View all releases sorted by date and time (newest first, displayed in the viewer's local timezone) with auto-computed status badge (`Planned` / `Ongoing` / `Done` + `X/7` counter)
+- Create a new release with **name**, **date & time** (`datetime-local` stored as `TIMESTAMPTZ`), optional **additional remarks / tasks**, and optional initial checklist steps
 - Check / uncheck the 7 fixed release steps with immediate atomic persistence and optimistic UI updates
-- Update release name, date, and additional remarks / tasks
+- Update release name, date & time, and additional remarks / tasks
 - Delete a release with a confirmation dialog (from either the list view or the detail editor)
 - Fully responsive layout (table view on desktop, stacked card rows on mobile) matching the ReleaseCheck mockup
 
@@ -64,9 +64,11 @@
 6. **Database Adapter Abstraction (`pg` + `@electric-sql/pglite`)**
    Production and Docker run `pg` (`node-postgres` pool with `max: 25`, timeouts, and `keepAlive`). Tests and local daemon-free benchmarks run `@electric-sql/pglite` (real PostgreSQL compiled to WASM) using the exact same SQL queries.
 
-7. **Production Hardening & Single-Container Deployment (v4)**
+7. **Production Hardening & Single-Container Deployment (v4 → v4.2)**
+   - **Full `TIMESTAMPTZ` datetime (`v4.2`):** Stores exact release instants in PostgreSQL `TIMESTAMPTZ` with `<input type="datetime-local">` in the UI (displayed in the viewer's local timezone), while staying backward-compatible with `YYYY-MM-DD` API inputs and auto-migrating legacy `DATE` columns on startup.
    - **Static SPA serving:** When `SERVE_STATIC=true` (default in production/Docker), Fastify serves `apps/web/dist` with SPA fallback to `index.html`, so UI and GraphQL API deploy together on one URL with zero CORS friction. Standalone frontend hosting also works by setting `VITE_GRAPHQL_URL`.
-   - **Backpressure guard:** `monitorEventLoopDelay` returns HTTP `503` + `Retry-After: 1` when mean event-loop lag exceeds `EVENT_LOOP_LAG_LIMIT_MS` (default `1000ms`), shedding excess load gracefully before timeouts pile up.
+   - **Zero-overhead backpressure guard (`v4.2`):** Samples `monitorEventLoopDelay` every `250ms` into a plain float checked by a synchronous Fastify `onRequest` hook (no per-request Promise allocation or native histogram call). Returns HTTP `503` + `Retry-After: 1` when mean lag exceeds `EVENT_LOOP_LAG_LIMIT_MS` (default `1000ms`), recovering full `v3` peak throughput while protecting against overload.
+   - **GraphQL error masking & non-root container (`v4.2`):** Unexpected resolver/database errors are masked to `INTERNAL_SERVER_ERROR` (only `BAD_USER_INPUT`, `NOT_FOUND`, and `SERVICE_UNAVAILABLE` pass through), and the production Alpine container runs as non-root `USER node`.
    - **Graceful shutdown & optional clustering:** Handles `SIGINT`/`SIGTERM` cleanly and supports multi-worker clustering via `WORKERS=auto` or an integer > 1 when using PostgreSQL (`pg`).
 
 ---
@@ -77,7 +79,7 @@
 CREATE TABLE IF NOT EXISTS releases (
   id              UUID PRIMARY KEY,
   name            VARCHAR(160) NOT NULL,
-  release_date    DATE NOT NULL,
+  release_date    TIMESTAMPTZ NOT NULL,
   additional_info TEXT,
   completed_steps SMALLINT NOT NULL DEFAULT 0 CHECK (completed_steps >= 0 AND completed_steps <= 127),
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -124,7 +126,7 @@ Status derivation: `0` -> `planned`, `1..126` -> `ongoing`, `127` -> `done`.
 - `stepDefinitions: [StepDefinition!]!` — Fetch the 7 canonical step definitions
 
 #### Mutations
-- `createRelease(input: CreateReleaseInput!): Release!` — Create a release (`name`, `date`, optional `additionalInfo`, optional `completedStepIds`)
+- `createRelease(input: CreateReleaseInput!): Release!` — Create a release (`name`, `date` ISO-8601 datetime or `YYYY-MM-DD`, optional `additionalInfo`, optional `completedStepIds`)
 - `updateRelease(id: ID!, input: UpdateReleaseInput!): Release` — Partial atomic update (preserves omitted fields; explicit `null` clears `additionalInfo`)
 - `toggleReleaseStep(input: ToggleReleaseStepInput!): Release` — Atomically set or clear a single step bit (`releaseId`, `stepId` `0..6`, `completed`)
 - `deleteRelease(id: ID!): Boolean!` — Delete a release by ID
@@ -140,7 +142,7 @@ curl -X POST http://localhost:4000/graphql \
 # Create a release
 curl -X POST http://localhost:4000/graphql \
   -H "Content-Type: application/json" \
-  -d '{"query":"mutation($input: CreateReleaseInput!) { createRelease(input: $input) { id name status completedMask } }","variables":{"input":{"name":"Version 1.2.0","date":"2026-12-27","additionalInfo":"Release notes"}}}'
+  -d '{"query":"mutation($input: CreateReleaseInput!) { createRelease(input: $input) { id name date status completedMask } }","variables":{"input":{"name":"Version 1.2.0","date":"2026-12-27T14:30:00.000Z","additionalInfo":"Release notes"}}}'
 
 # Toggle step 0 ON (atomic bitmask update)
 curl -X POST http://localhost:4000/graphql \
@@ -193,9 +195,9 @@ Open `http://localhost:5173`. To use an external PostgreSQL server instead, copy
 npm test
 ```
 
-Runs Vitest suites across all 3 workspaces:
-- `@releasecheck/shared` (4 tests): step definitions, bitmask conversions, status computation, input/date validation
-- `@releasecheck/api` (4 tests): full GraphQL CRUD + status transitions, validation & `/health`/`/ready`/`/metrics`, single-flight LRU cache coalescing & invalidation, legacy `JSONB` -> `SMALLINT` migration
+Runs Vitest suites across all 3 workspaces (**12 tests total**):
+- `@releasecheck/shared` (4 tests): step definitions, bitmask conversions, status computation, ISO-8601 datetime & input validation
+- `@releasecheck/api` (5 tests): full GraphQL CRUD + `TIMESTAMPTZ` round-trip + status transitions, validation & `/health`/`/ready`/`/metrics`, single-flight LRU cache coalescing & invalidation, legacy `JSONB`→`SMALLINT` and `DATE`→`TIMESTAMPTZ` migrations, internal GraphQL error masking
 - `@releasecheck/web` (3 tests): release list + editor navigation & step toggle, create release flow, delete confirmation modal
 
 ---
@@ -213,7 +215,7 @@ Every iteration is tagged in Git and measured identically using `loadtest/run-lo
 | `v1.0-baseline` | 774.0 | 1.00× | 200 CC | 350 CC (p95 778.68ms) | 738.2 | 1.00× | 200 CC | 350 CC (p95 504.63ms) |
 | `v2.0-db-optimized` | 762.5 | 0.99× | 200 CC | 350 CC (p95 522.01ms) | 654.1 | 0.89× | 200 CC | 350 CC (p95 689.9ms) |
 | `v3.0-jit-and-cache` | 4844.4 | 6.26× | 1000 CC | > 1000 CC (none) | 5092.2 | 6.90× | 1000 CC | > 1000 CC (none) |
-| `v4.0-final` | 3810.8 | 4.92× | 750 CC | 1000 CC (err 1.75%) | 4813.4 | 6.52× | 1000 CC | > 1000 CC (none) |
+| `v4.2-final` | 4728.1 | 6.11× | 1000 CC | > 1000 CC (none) | 5295.8 | 7.17× | 1000 CC | > 1000 CC (none) |
 
 ### Secondary Benchmark: Embedded PGlite (`driver=pglite`, Node `v24.18.0`)
 
@@ -222,13 +224,13 @@ Every iteration is tagged in Git and measured identically using `loadtest/run-lo
 | `v1.0-baseline` | 413.2 | 1.00× | 100 CC | 200 CC (p95 1048.73ms) | 404.1 | 1.00× | 100 CC | 200 CC (p95 589.43ms) |
 | `v2.0-db-optimized` | 378.0 | 0.91× | 100 CC | 200 CC (err 3.28%) | 390.8 | 0.97× | 100 CC | 200 CC (p95 611.09ms) |
 | `v3.0-jit-and-cache` | 1759.8 | 4.26× | 500 CC | 750 CC (err 18.13%) | 5021.5 | 12.43× | 1000 CC | > 1000 CC (none) |
-| `v4.0-final` | 1751.3 | 4.24× | 500 CC | 750 CC (err 20.98%) | 4144.8 | 10.26× | 750 CC | 1000 CC (err 2.31%) |
+| `v4.2-final` | 1842.1 | 4.46× | 500 CC | 750 CC (err 13.65%) | 5135.2 | 12.71× | 1000 CC | > 1000 CC (none) |
 
 **Key takeaway:**
 - On **real PostgreSQL 16**, `v2` (`SMALLINT` bitmask, atomic single-roundtrip bitwise SQL, composite index, `pg.Pool max: 25`) cut mixed p95 tail latency at 350–500 CC by **33%** (`778.68 → 522.01ms` at 350 CC, `1117.49 → 742.96ms` at 500 CC) and reduced timeouts at 750 CC by **79%** (`331 → 70`), while throughput remained capped at `~762 req/s` by **Express + uncompiled `graphql-js` CPU cost**.
-- `v3` addressed the actual CPU/read bottleneck (Fastify 5 + Mercurius `jit: 1` + `SingleFlightLRUCache` + compression), jumping mixed peak OK RPS **6.26×** (`774.0 → 4844.4 req/s`) with **zero errors and zero timeouts through 1,000 concurrent users** on PostgreSQL 16, and read peak OK RPS **6.90×** (`738.2 → 5092.2 req/s`).
-- `v4` added production safety guards (`monitorEventLoopDelay` 503 backpressure, static SPA serving, graceful shutdown, Docker Compose) with **4.92×** mixed throughput (**750 healthy CC**, 0 timeouts through 1,000 CC) and **6.52×** read throughput (**1,000+ healthy CC**, 0 timeouts) on PostgreSQL 16.
-- **Docker verification:** `docker compose up --build` builds and runs `releasecheck-postgres` (`postgres:16-alpine`) and `releasecheck-api` (`~82.6 MB RSS`, `~20.1 MB heapUsed`) with zero runtime dependency vulnerabilities, serving the SPA, `/health`, `/ready`, `/metrics`, and full GraphQL CRUD on `http://localhost:4000`.
+- `v3` addressed the actual CPU/read bottleneck (Fastify 5 + Mercurius `jit: 1` + `SingleFlightLRUCache` + compression), jumping mixed peak OK RPS **6.26×** (`774.0 → 4844.4 req/s`) with **zero errors and zero timeouts through 1,000 concurrent users**.
+- `v4.2-final` replaced the `v4.0` per-request `async` lag check with a **250ms-sampled synchronous check** and added `TIMESTAMPTZ` datetime, GraphQL error masking, and non-root `USER node` — making the final build **both the safest and fastest**: **4728.1 OK RPS mixed (6.11×)** and **5295.8 OK RPS read (7.17×)** with **1,000+ healthy CC and zero timeouts** on PostgreSQL 16 (and **1842.1 / 5135.2 OK RPS** on embedded PGlite).
+- **Docker verification:** `docker compose up --build` runs `releasecheck-postgres` (`postgres:16-alpine`) and `releasecheck-api` as non-root `USER node` (`~82.6 MB RSS`, `~20.1 MB heapUsed`, zero runtime npm vulnerabilities), serving the SPA, `/health`, `/ready`, `/metrics`, and full `TIMESTAMPTZ` GraphQL CRUD on `http://localhost:4000`.
 
 Full per-tier breakdowns for both databases: [`loadtest/results/comparison.md`](loadtest/results/comparison.md).
 
@@ -271,8 +273,8 @@ This repository includes `render.yaml` configuring a Docker Web Service (serving
 2. Demonstrate the live UI (list, create, check/uncheck steps showing auto-status transition `Planned -> Ongoing -> Done`, edit notes, delete) and send a live GraphQL `curl` request to the deployed URL.
 3. **Mandatory 3 points:**
    - **Initial breaking point (`v1.0-baseline`):** Show `loadtest/results/v1-baseline-pg.json` (and `v1-baseline.json`) — on PostgreSQL 16 it degrades at **350 CC** (`p95 778.68ms` mixed, `504.63ms` read) and drops requests heavily at **750–1000 CC** (`24.89%` mixed / `58.96%` read error rate, `1522` read timeouts).
-   - **Optimizations explored & applied:** Explain how `v2` (SMALLINT bitmask, atomic bitwise SQL, composite index, pool=25) cut mixed p95 tail latency by **33%** at 350–500 CC and timeouts at 750 CC by **79%**, yet profiling showed Express + uncompiled `graphql-js` was the ceiling — motivating `v3` (Fastify + Mercurius JIT + single-flight LRU cache + compression) and `v4` (backpressure guard, graceful shutdown, static SPA serving, Docker Compose).
-   - **Final delta (`v4.0-final`):** Show **4.92×** mixed throughput (`774.0 → 3810.8 OK RPS`, `200 → 750 healthy CC`; `v3` reached **6.26×** / **1000+ healthy CC** with 0 errors) and **6.52×** read throughput (`738.2 → 4813.4 OK RPS`, `200 → 1000+ healthy CC` with 0 timeouts) on real PostgreSQL 16.
+   - **Optimizations explored & applied:** Explain how `v2` (SMALLINT bitmask, atomic bitwise SQL, composite index, pool=25) cut mixed p95 tail latency by **33%** at 350–500 CC and timeouts at 750 CC by **79%**, yet profiling showed Express + uncompiled `graphql-js` was the ceiling — motivating `v3` (Fastify + Mercurius JIT + single-flight LRU cache + compression) and `v4.2` (250ms-sampled zero-overhead backpressure guard, `TIMESTAMPTZ` datetime, error masking, non-root `USER node`, static SPA serving, Docker Compose).
+   - **Final delta (`v4.2-final`):** Show **6.11×** mixed throughput (`774.0 → 4728.1 OK RPS`, `200 → 1000+ healthy CC`, 0 timeouts) and **7.17×** read throughput (`738.2 → 5295.8 OK RPS`, `200 → 1000+ healthy CC`, 0 timeouts) on real PostgreSQL 16.
 
 ---
 

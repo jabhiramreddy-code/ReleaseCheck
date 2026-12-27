@@ -31,8 +31,8 @@ const RELEASE_COLUMNS =
   'id, name, release_date, additional_info, completed_steps, created_at, updated_at';
 
 function toIsoDate(value: string | Date): string {
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  return String(value).slice(0, 10);
+  if (value instanceof Date) return value.toISOString();
+  return new Date(value).toISOString();
 }
 
 function toIsoTimestamp(value: string | Date): string {
@@ -99,7 +99,7 @@ export class ReleaseRepository {
     const mask = stepIdsToMask(clean.completedStepIds);
     const result = await this.db.query<BitmaskReleaseRow>(
       `INSERT INTO releases (id, name, release_date, additional_info, completed_steps)
-       VALUES ($1, $2, $3::date, $4, $5::smallint)
+       VALUES ($1, $2, $3::timestamptz, $4, $5::smallint)
        RETURNING ${RELEASE_COLUMNS}`,
       [id, clean.name, clean.date, clean.additionalInfo, mask],
       'create_release_v2'
@@ -119,7 +119,7 @@ export class ReleaseRepository {
     const result = await this.db.query<BitmaskReleaseRow>(
       `UPDATE releases
        SET name = CASE WHEN $2::boolean THEN $3 ELSE name END,
-           release_date = CASE WHEN $4::boolean THEN $5::date ELSE release_date END,
+           release_date = CASE WHEN $4::boolean THEN $5::timestamptz ELSE release_date END,
            additional_info = CASE WHEN $6::boolean THEN $7 ELSE additional_info END,
            completed_steps = CASE WHEN $8::boolean THEN $9::smallint ELSE completed_steps END,
            updated_at = NOW()

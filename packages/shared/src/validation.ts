@@ -10,56 +10,112 @@ export class ValidationError extends Error {
   }
 }
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,3})?)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
 const MAX_NAME_LENGTH = 160;
 const MAX_INFO_LENGTH = 5000;
 
+function assertValidCalendarDate(y: number, m: number, d: number, raw: string): void {
+  if (y < 1 || y > 9999) {
+    throw new ValidationError(`Invalid release date "${raw}". Year must be between 0001 and 9999.`);
+  }
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== m - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    throw new ValidationError(`Invalid calendar date "${raw}".`);
+  }
+}
+
 /**
- * Normalizes a date string (ISO YYYY-MM-DD or full ISO datetime) into YYYY-MM-DD.
+ * Normalizes a date-only string (YYYY-MM-DD) or ISO-8601 datetime string
+ * into a canonical UTC ISO-8601 timestamp (e.g. "2026-12-27T14:30:00.000Z").
  * Throws ValidationError if invalid.
  */
 export function normalizeIsoDate(raw: string): string {
   if (typeof raw !== 'string') {
-    throw new ValidationError('Release date is required.');
+    throw new ValidationError('Release date and time is required.');
   }
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new ValidationError('Release date is required.');
+    throw new ValidationError('Release date and time is required.');
   }
 
-  const candidate = ISO_DATE_RE.test(trimmed) ? trimmed : trimmed.slice(0, 10);
-  if (!ISO_DATE_RE.test(candidate)) {
-    throw new ValidationError(`Invalid release date "${trimmed}". Expected YYYY-MM-DD format.`);
+  const dateOnlyMatch = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (dateOnlyMatch) {
+    const [, ys, ms, ds] = dateOnlyMatch;
+    assertValidCalendarDate(Number(ys), Number(ms), Number(ds), trimmed);
+    return `${trimmed}T00:00:00.000Z`;
   }
 
-  const [y, m, d] = candidate.split('-').map(Number);
-  const parsed = new Date(Date.UTC(y, m - 1, d));
-  if (
-    parsed.getUTCFullYear() !== y ||
-    parsed.getUTCMonth() !== m - 1 ||
-    parsed.getUTCDate() !== d
-  ) {
-    throw new ValidationError(`Invalid calendar date "${candidate}".`);
+  const dateTimeMatch = ISO_DATETIME_RE.exec(trimmed);
+  if (!dateTimeMatch) {
+    throw new ValidationError(
+      `Invalid release date "${trimmed}". Expected ISO-8601 datetime (e.g. YYYY-MM-DDTHH:mm:ssZ) or YYYY-MM-DD.`
+    );
   }
-  return candidate;
+
+  const [, ys, ms, ds] = dateTimeMatch;
+  assertValidCalendarDate(Number(ys), Number(ms), Number(ds), trimmed);
+
+  const parsed = new Date(trimmed);
+  if (!Number.isFinite(parsed.getTime())) {
+    throw new ValidationError(`Invalid release datetime "${trimmed}".`);
+  }
+  return parsed.toISOString();
 }
 
+export const normalizeIsoDateTime = normalizeIsoDate;
+
 /**
- * Formats an ISO YYYY-MM-DD (or ISO datetime) string as e.g. "September 20, 2022".
+ * Formats an ISO-8601 datetime string as e.g. "September 20, 2022, 2:30 PM".
+ * Uses the viewer's local timezone unless `timeZone` is explicitly provided.
  */
-export function formatDisplayDate(isoDate: string): string {
-  const datePart = isoDate.slice(0, 10);
-  if (!ISO_DATE_RE.test(datePart)) {
-    return isoDate;
+export function formatDisplayDate(isoDateTime: string, timeZone?: string): string {
+  const parsed = new Date(isoDateTime);
+  if (!Number.isFinite(parsed.getTime())) {
+    return isoDateTime;
   }
-  const [y, m, d] = datePart.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
   return new Intl.DateTimeFormat('en-US', {
     month: 'long',
     day: 'numeric',
     year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date);
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(timeZone ? { timeZone } : {}),
+  }).format(parsed);
+}
+
+/**
+ * Formats an ISO-8601 datetime into a local "YYYY-MM-DDTHH:mm" value
+ * suitable for `<input type="datetime-local">`.
+ */
+export function toDateTimeLocalValue(isoDateTime: string): string {
+  const parsed = new Date(isoDateTime);
+  if (!Number.isFinite(parsed.getTime())) {
+    return '';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+/**
+ * Converts a local `<input type="datetime-local">` value ("YYYY-MM-DDTHH:mm")
+ * into a canonical UTC ISO-8601 timestamp string.
+ */
+export function fromDateTimeLocalValue(localValue: string): string {
+  const trimmed = localValue.trim();
+  if (!trimmed) {
+    throw new ValidationError('Release date and time is required.');
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isFinite(parsed.getTime())) {
+    throw new ValidationError(`Invalid release datetime "${trimmed}".`);
+  }
+  return parsed.toISOString();
 }
 
 export function validateStepIds(stepIds: readonly number[]): number[] {

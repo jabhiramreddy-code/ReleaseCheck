@@ -172,7 +172,7 @@ async function seedIfNeeded(urlObj, agent, seedCount) {
       variables: {
         input: {
           name: `Release ${existingIds.length + i + 1}.0.0`,
-          date: `2026-12-${day}`,
+          date: `2026-12-${day}T10:00:00.000Z`,
           additionalInfo: 'Seeded for ReleaseCheck stress benchmark.',
           completedStepIds: i % 3 === 0 ? [0, 1, 2, 3, 4, 5, 6] : i % 3 === 1 ? [0, 1, 2] : [],
         },
