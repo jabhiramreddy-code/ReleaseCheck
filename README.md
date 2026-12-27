@@ -202,11 +202,20 @@ Runs Vitest suites across all 3 workspaces:
 
 ## Stress Testing & Optimization Benchmarks
 
-Every iteration is tagged in Git and measured identically using `loadtest/run-local-bench.mjs` (Node `v24.18.0`, embedded PostgreSQL `pglite://memory`, `1500ms` request timeout, `3s` per concurrency tier from `10` to `1000` concurrent users).
+Every iteration is tagged in Git and measured identically using `loadtest/run-local-bench.mjs` (`1500ms` request timeout, `3s` per concurrency tier from `10` to `1000` concurrent users) against **both** real PostgreSQL 16 (Docker TCP) and embedded PGlite (zero-daemon local mode).
 
 > **Health SLA:** A tier is **healthy** when error rate ≤ 1% **and** p95 latency ≤ 500ms. `OK RPS` counts only successful HTTP 2xx non-error GraphQL responses.
 
-### Iteration-by-Iteration Summary
+### Primary Benchmark: PostgreSQL 16 (Docker TCP, `driver=pg`, Node `v24.18.0`)
+
+| Git Tag / Version | Mixed OK Peak RPS | Mixed Gain | Mixed Max Healthy CC | Mixed Breaking Point | Read OK Peak RPS | Read Gain | Read Max Healthy CC | Read Breaking Point |
+| :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: | :--- |
+| `v1.0-baseline` | 774.0 | 1.00× | 200 CC | 350 CC (p95 778.68ms) | 738.2 | 1.00× | 200 CC | 350 CC (p95 504.63ms) |
+| `v2.0-db-optimized` | 762.5 | 0.99× | 200 CC | 350 CC (p95 522.01ms) | 654.1 | 0.89× | 200 CC | 350 CC (p95 689.9ms) |
+| `v3.0-jit-and-cache` | 4844.4 | 6.26× | 1000 CC | > 1000 CC (none) | 5092.2 | 6.90× | 1000 CC | > 1000 CC (none) |
+| `v4.0-final` | 3810.8 | 4.92× | 750 CC | 1000 CC (err 1.75%) | 4813.4 | 6.52× | 1000 CC | > 1000 CC (none) |
+
+### Secondary Benchmark: Embedded PGlite (`driver=pglite`, Node `v24.18.0`)
 
 | Git Tag / Version | Mixed OK Peak RPS | Mixed Gain | Mixed Max Healthy CC | Mixed Breaking Point | Read OK Peak RPS | Read Gain | Read Max Healthy CC | Read Breaking Point |
 | :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: | :--- |
@@ -216,11 +225,12 @@ Every iteration is tagged in Git and measured identically using `loadtest/run-lo
 | `v4.0-final` | 1751.3 | 4.24× | 500 CC | 750 CC (err 20.98%) | 4144.8 | 10.26× | 750 CC | 1000 CC (err 2.31%) |
 
 **Key takeaway:**
-- `v2` improved data integrity, storage efficiency (`2-byte SMALLINT`), atomic concurrent toggles (1 SQL roundtrip vs 2), and remote-DB scalability (index + `pg.Pool max: 25`), *but* measuring proved that on a 20-row embedded table the real bottleneck was **Express + uncompiled `graphql-js` CPU cost + uncached reads**.
-- `v3` addressed the actual bottleneck (Fastify 5 + Mercurius `jit: 1` + `SingleFlightLRUCache` + compression), jumping mixed healthy capacity **5×** (`100 -> 500 CC`, **4.26×** OK RPS) and read capacity **10×+** (`100 -> 1000 CC`, **12.43×** OK RPS).
-- `v4` added production safety guards (`monitorEventLoopDelay` 503 backpressure, static SPA serving, graceful shutdown) with virtually zero mixed-workload overhead (**500 healthy CC**, **1751.3 OK RPS**) and **750 healthy CC** / **4144.8 OK RPS** (**10.26×** baseline) on read-only traffic.
+- On **real PostgreSQL 16**, `v2` (`SMALLINT` bitmask, atomic single-roundtrip bitwise SQL, composite index, `pg.Pool max: 25`) cut mixed p95 tail latency at 350–500 CC by **33%** (`778.68 → 522.01ms` at 350 CC, `1117.49 → 742.96ms` at 500 CC) and reduced timeouts at 750 CC by **79%** (`331 → 70`), while throughput remained capped at `~762 req/s` by **Express + uncompiled `graphql-js` CPU cost**.
+- `v3` addressed the actual CPU/read bottleneck (Fastify 5 + Mercurius `jit: 1` + `SingleFlightLRUCache` + compression), jumping mixed peak OK RPS **6.26×** (`774.0 → 4844.4 req/s`) with **zero errors and zero timeouts through 1,000 concurrent users** on PostgreSQL 16, and read peak OK RPS **6.90×** (`738.2 → 5092.2 req/s`).
+- `v4` added production safety guards (`monitorEventLoopDelay` 503 backpressure, static SPA serving, graceful shutdown, Docker Compose) with **4.92×** mixed throughput (**750 healthy CC**, 0 timeouts through 1,000 CC) and **6.52×** read throughput (**1,000+ healthy CC**, 0 timeouts) on PostgreSQL 16.
+- **Docker verification:** `docker compose up --build` builds and runs `releasecheck-postgres` (`postgres:16-alpine`) and `releasecheck-api` (`~82.6 MB RSS`, `~20.1 MB heapUsed`) with zero runtime dependency vulnerabilities, serving the SPA, `/health`, `/ready`, `/metrics`, and full GraphQL CRUD on `http://localhost:4000`.
 
-Full per-tier breakdown: [`loadtest/results/comparison.md`](loadtest/results/comparison.md).
+Full per-tier breakdowns for both databases: [`loadtest/results/comparison.md`](loadtest/results/comparison.md).
 
 ### Re-Running Benchmarks Against Docker or a Deployed URL
 
@@ -260,9 +270,9 @@ This repository includes `render.yaml` configuring a Docker Web Service (serving
 1. Show your **face** on camera and speak in **English** while screen-sharing the deployed link + terminal.
 2. Demonstrate the live UI (list, create, check/uncheck steps showing auto-status transition `Planned -> Ongoing -> Done`, edit notes, delete) and send a live GraphQL `curl` request to the deployed URL.
 3. **Mandatory 3 points:**
-   - **Initial breaking point (`v1.0-baseline`):** Show `loadtest/results/v1-baseline.json` / live run — degrades & times out at **200 concurrent users** (p95 `1048.73ms` mixed, `589.43ms` read; 85%+ dropped by 500 CC).
-   - **Optimizations explored & applied:** Explain why `v2` (SMALLINT bitmask, atomic bitwise SQL, composite index, pool=25) didn't unlock single-node throughput on its own, and how profiling pointed to `v3` (Fastify + Mercurius JIT + single-flight LRU cache + compression) and `v4` (backpressure guard, graceful shutdown, static serving).
-   - **Final delta (`v4.0-final`):** Show **5×** mixed healthy concurrency (`100 -> 500 CC`, `413.2 -> 1751.3 OK RPS`) and **7.5×–10×** read healthy concurrency (`100 -> 750/1000 CC`, `404.1 -> 4144.8/5021.5 OK RPS`).
+   - **Initial breaking point (`v1.0-baseline`):** Show `loadtest/results/v1-baseline-pg.json` (and `v1-baseline.json`) — on PostgreSQL 16 it degrades at **350 CC** (`p95 778.68ms` mixed, `504.63ms` read) and drops requests heavily at **750–1000 CC** (`24.89%` mixed / `58.96%` read error rate, `1522` read timeouts).
+   - **Optimizations explored & applied:** Explain how `v2` (SMALLINT bitmask, atomic bitwise SQL, composite index, pool=25) cut mixed p95 tail latency by **33%** at 350–500 CC and timeouts at 750 CC by **79%**, yet profiling showed Express + uncompiled `graphql-js` was the ceiling — motivating `v3` (Fastify + Mercurius JIT + single-flight LRU cache + compression) and `v4` (backpressure guard, graceful shutdown, static SPA serving, Docker Compose).
+   - **Final delta (`v4.0-final`):** Show **4.92×** mixed throughput (`774.0 → 3810.8 OK RPS`, `200 → 750 healthy CC`; `v3` reached **6.26×** / **1000+ healthy CC** with 0 errors) and **6.52×** read throughput (`738.2 → 4813.4 OK RPS`, `200 → 1000+ healthy CC` with 0 timeouts) on real PostgreSQL 16.
 
 ---
 

@@ -5,7 +5,14 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const resultsDir = path.join(__dirname, 'results');
 
-const ORDER = [
+const PG_ORDER = [
+  'v1-baseline-pg.json',
+  'v2-db-optimized-pg.json',
+  'v3-jit-and-cache-pg.json',
+  'v4-final-pg.json',
+];
+
+const PGLITE_ORDER = [
   'v1-baseline.json',
   'v2-db-optimized.json',
   'v3-jit-and-cache.json',
@@ -35,9 +42,9 @@ function fmtBreaking(summary) {
   return `${summary.breakingPointConcurrency} CC (${summary.breakingReason})`;
 }
 
-async function main() {
+async function loadReports(files) {
   const reports = [];
-  for (const file of ORDER) {
+  for (const file of files) {
     try {
       const raw = await fs.readFile(path.join(resultsDir, file), 'utf8');
       reports.push(JSON.parse(raw));
@@ -45,24 +52,21 @@ async function main() {
       // skip missing files
     }
   }
+  return reports;
+}
 
-  if (reports.length === 0) {
-    throw new Error('No benchmark JSON files found in loadtest/results/');
-  }
-
+function renderSection(title, reports) {
+  if (reports.length === 0) return [];
   const baseline = reports[0];
   const baseMixedPeak = getPeakOkRps(baseline.workloads.mixed);
   const baseReadPeak = getPeakOkRps(baseline.workloads.read);
 
   const lines = [
-    '# ReleaseCheck Stress Benchmark Comparison',
+    `## ${title}`,
     '',
-    `Generated: ${new Date().toISOString()}`,
     `Environment: Node \`${baseline.nodeVersion}\`, DB driver \`${baseline.dbDriver}\`, timeout \`${baseline.timeoutMs}ms\`, duration \`${baseline.durationSec}s/level\``,
     '',
-    '> **Health SLA:** A concurrency level is considered **healthy** when error rate ≤ 1% **and** p95 latency ≤ 500ms. `OK RPS` counts only successful HTTP 2xx non-error GraphQL responses.',
-    '',
-    '## Summary Across Iterations',
+    '### Summary Across Iterations',
     '',
     '| Iteration | Mixed OK Peak RPS | Mixed Gain | Mixed Max Healthy CC | Mixed Breaking Point | Read OK Peak RPS | Read Gain | Read Max Healthy CC | Read Breaking Point |',
     '| :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: | :--- |',
@@ -83,7 +87,7 @@ async function main() {
 
   lines.push(
     '',
-    '## Mixed Workload (80% Read / 20% Write) — Per-Concurrency Breakdown',
+    '### Mixed Workload (80% Read / 20% Write) — Per-Concurrency Breakdown',
     '',
     '| CC | ' + reports.map((r) => `\`${r.label}\` (OK RPS / p95 / Err%)`).join(' | ') + ' |',
     '| ---: | ' + reports.map(() => '---:').join(' | ') + ' |'
@@ -101,7 +105,7 @@ async function main() {
 
   lines.push(
     '',
-    '## Read-Only Workload — Per-Concurrency Breakdown',
+    '### Read-Only Workload — Per-Concurrency Breakdown',
     '',
     '| CC | ' + reports.map((r) => `\`${r.label}\` (OK RPS / p95 / Err%)`).join(' | ') + ' |',
     '| ---: | ' + reports.map(() => '---:').join(' | ') + ' |'
@@ -115,6 +119,29 @@ async function main() {
     });
     lines.push(`| ${cc} | ${cells.join(' | ')} |`);
   }
+
+  lines.push('');
+  return lines;
+}
+
+async function main() {
+  const pgReports = await loadReports(PG_ORDER);
+  const pgliteReports = await loadReports(PGLITE_ORDER);
+
+  if (pgReports.length === 0 && pgliteReports.length === 0) {
+    throw new Error('No benchmark JSON files found in loadtest/results/');
+  }
+
+  const lines = [
+    '# ReleaseCheck Stress Benchmark Comparison',
+    '',
+    `Generated: ${new Date().toISOString()}`,
+    '',
+    '> **Health SLA:** A concurrency level is considered **healthy** when error rate ≤ 1% **and** p95 latency ≤ 500ms. `OK RPS` counts only successful HTTP 2xx non-error GraphQL responses.',
+    '',
+    ...renderSection('Primary: PostgreSQL 16 (Docker TCP)', pgReports),
+    ...renderSection('Secondary: Embedded PGlite (Zero-Daemon Local)', pgliteReports),
+  ];
 
   const outPath = path.join(resultsDir, 'comparison.md');
   await fs.writeFile(outPath, lines.join('\n') + '\n', 'utf8');
