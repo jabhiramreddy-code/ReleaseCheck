@@ -37,7 +37,7 @@ export async function createApp(config: AppConfig, injectedDb?: DatabaseAdapter)
   app.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
-      version: 'v1.0-baseline',
+      version: 'v2.0-db-optimized',
       driver: db.driver,
     });
   });

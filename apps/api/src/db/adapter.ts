@@ -32,6 +32,9 @@ export class PgAdapter implements DatabaseAdapter {
       ssl: config.pgSsl ? { rejectUnauthorized: false } : undefined,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
+      statement_timeout: 5000,
+      query_timeout: 5000,
+      keepAlive: true,
     });
   }
 

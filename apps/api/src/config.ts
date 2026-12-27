@@ -38,7 +38,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     nodeEnv: overrides.nodeEnv ?? (process.env.NODE_ENV ?? 'development'),
     dbDriver: overrides.dbDriver ?? inferredDriver,
     databaseUrl: overrides.databaseUrl ?? rawUrl,
-    pgPoolMax: overrides.pgPoolMax ?? Number(process.env.PG_POOL_MAX ?? 5),
+    pgPoolMax: overrides.pgPoolMax ?? Number(process.env.PG_POOL_MAX ?? 25),
     pgSsl: overrides.pgSsl ?? process.env.PG_SSL === 'true',
     corsOrigin: overrides.corsOrigin ?? (corsOrigin as string | boolean),
     cacheTtlMs: overrides.cacheTtlMs ?? Number(process.env.CACHE_TTL_MS ?? 30000),
