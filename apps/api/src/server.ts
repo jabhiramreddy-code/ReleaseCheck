@@ -1,5 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import compress from '@fastify/compress';
 import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
 import type { ReleaseRecord } from '@releasecheck/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
 import mercurius from 'mercurius';
@@ -11,7 +16,10 @@ import { initializeSchema } from './db/schema.js';
 import { createResolvers } from './graphql/resolvers.js';
 import { typeDefs } from './graphql/schema.js';
 
-export const API_VERSION = 'v3.0-jit-and-cache';
+export const API_VERSION = 'v4.0-final';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_STATIC_DIR = path.resolve(__dirname, '../../web/dist');
 
 export interface AppInstance {
   fastify: FastifyInstance;
@@ -23,11 +31,13 @@ export interface AppInstance {
 }
 
 /**
- * v3.0 Optimized Server:
+ * v4.0 Production-Hardened Server:
  * - Fastify 5 high-throughput HTTP engine with tuned keep-alive timeouts
  * - Mercurius GraphQL with JIT query compilation (jit: 1) & depth limit (5)
  * - Response compression (@fastify/compress: brotli / gzip / deflate)
  * - Bounded LRU + TTL cache with single-flight request coalescing
+ * - Event-loop lag backpressure guard (503 + Retry-After on overload)
+ * - Static SPA serving via @fastify/static with index.html fallback (single-container deploys)
  * - /health, /ready (DB ping), and /metrics endpoints
  */
 export async function createApp(
@@ -42,6 +52,9 @@ export async function createApp(
     config.cacheMaxEntries,
     config.cacheTtlMs
   );
+
+  const loopMonitor = monitorEventLoopDelay({ resolution: 20 });
+  loopMonitor.enable();
 
   const fastify = Fastify({
     logger: false,
@@ -59,6 +72,25 @@ export async function createApp(
     global: true,
     threshold: 1024,
   });
+
+  // Backpressure guard protects GraphQL under extreme saturation before OOM/timeouts pile up
+  if (config.eventLoopLagLimitMs > 0) {
+    fastify.addHook('onRequest', async (request, reply) => {
+      if (!request.url.startsWith('/graphql')) return;
+      const meanLagMs = loopMonitor.mean / 1e6;
+      if (meanLagMs > config.eventLoopLagLimitMs) {
+        reply.header('Retry-After', '1');
+        return reply.code(503).send({
+          errors: [
+            {
+              message: 'Server temporarily overloaded; please retry shortly.',
+              extensions: { code: 'SERVICE_UNAVAILABLE' },
+            },
+          ],
+        });
+      }
+    });
+  }
 
   await fastify.register(mercurius, {
     schema: typeDefs,
@@ -94,9 +126,36 @@ export async function createApp(
         rss: Number((memory.rss / (1024 * 1024)).toFixed(1)),
         heapUsed: Number((memory.heapUsed / (1024 * 1024)).toFixed(1)),
       },
+      eventLoopLagMs: {
+        mean: Number((loopMonitor.mean / 1e6).toFixed(2)),
+        p99: Number((loopMonitor.percentile(99) / 1e6).toFixed(2)),
+      },
       cache: cache.getMetrics(),
     };
   });
+
+  // Optionally serve the built React SPA from the same container/process
+  const staticEnabled = config.serveStatic && fs.existsSync(DEFAULT_STATIC_DIR);
+  if (staticEnabled) {
+    await fastify.register(fastifyStatic, {
+      root: DEFAULT_STATIC_DIR,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    fastify.setNotFoundHandler((request, reply) => {
+      if (
+        request.url.startsWith('/graphql') ||
+        request.url.startsWith('/graphiql') ||
+        request.url.startsWith('/health') ||
+        request.url.startsWith('/ready') ||
+        request.url.startsWith('/metrics')
+      ) {
+        return reply.code(404).send({ error: 'Not Found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
 
   return {
     fastify,
@@ -108,6 +167,7 @@ export async function createApp(
       return address;
     },
     async close() {
+      loopMonitor.disable();
       await fastify.close();
       if (!injectedDb) {
         await db.close();

@@ -16,7 +16,8 @@ export interface AppConfig {
   cacheTtlMs: number;
   cacheMaxEntries: number;
   serveStatic: boolean;
-  workers: number;
+  workers: number | 'auto';
+  eventLoopLagLimitMs: number;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -44,6 +45,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     cacheTtlMs: overrides.cacheTtlMs ?? Number(process.env.CACHE_TTL_MS ?? 30000),
     cacheMaxEntries: overrides.cacheMaxEntries ?? Number(process.env.CACHE_MAX_ENTRIES ?? 256),
     serveStatic: overrides.serveStatic ?? (process.env.SERVE_STATIC === 'true' || process.env.NODE_ENV === 'production'),
-    workers: overrides.workers ?? Number(process.env.WORKERS ?? 1),
+    workers:
+      overrides.workers ??
+      (process.env.WORKERS === 'auto' ? 'auto' : Number(process.env.WORKERS ?? 1)),
+    eventLoopLagLimitMs:
+      overrides.eventLoopLagLimitMs ?? Number(process.env.EVENT_LOOP_LAG_LIMIT_MS ?? 1000),
   };
 }
