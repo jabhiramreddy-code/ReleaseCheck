@@ -1,11 +1,11 @@
 import { loadConfig } from './config.js';
-import { createApp } from './server.js';
+import { API_VERSION, createApp } from './server.js';
 
 async function main() {
   const config = loadConfig();
   const app = await createApp(config);
   const url = await app.listen();
-  console.log(`ReleaseCheck API (v2.0-db-optimized) listening on ${url} (driver=${config.dbDriver})`);
+  console.log(`ReleaseCheck API (${API_VERSION}) listening on ${url} (driver=${config.dbDriver})`);
 
   const shutdown = async () => {
     await app.close();
