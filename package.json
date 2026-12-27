@@ -1,0 +1,26 @@
+{
+  "name": "releasecheck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @releasecheck/shared && npm run build -w @releasecheck/api && npm run build -w @releasecheck/web",
+    "build:shared": "npm run build -w @releasecheck/shared",
+    "build:api": "npm run build -w @releasecheck/api",
+    "build:web": "npm run build -w @releasecheck/web",
+    "dev": "npm run build:shared && npm run dev -w @releasecheck/api",
+    "dev:web": "npm run dev -w @releasecheck/web",
+    "start": "npm run start -w @releasecheck/api",
+    "test": "npm test -w @releasecheck/shared && npm test -w @releasecheck/api && npm test -w @releasecheck/web",
+    "stress": "node loadtest/stress.mjs",
+    "stress:local": "node loadtest/run-local-bench.mjs",
+    "stress:report": "node loadtest/generate-report.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
